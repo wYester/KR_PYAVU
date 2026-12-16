@@ -14,6 +14,9 @@
 
 using namespace std;
 
+// Команду отмены нельзя использовать как регистрационный номер.
+const char CANCEL_COMMAND[] = ":q";
+
 //  Двусвязный список судов и односвязные списки операций
 
 
@@ -37,8 +40,9 @@ void linkLast(AircraftList& fleet, AircraftNode* node) {
     fleet.tail = node;
 }
 
-// Добавляет судно в конец списка. При повторном номере возвращает nullptr.
+// Проверка номера действует и при ручном вводе, и при загрузке обоих форматов.
 AircraftNode* addAircraft(AircraftList& fleet, const AircraftInfo& data) {
+    if (data.registration == CANCEL_COMMAND) return nullptr;
     if (findAircraft(fleet, data.registration)) return nullptr;
     AircraftNode* node = new AircraftNode(data);
     linkLast(fleet, node);
@@ -221,7 +225,7 @@ bool readText(istream& input, string& value, const char* prompt = nullptr, bool*
         }
 
         trim(value);
-        if (cancelled && value == ":q") {
+        if (cancelled && value == CANCEL_COMMAND) {
             *cancelled = true;
             return false;
         }
@@ -481,10 +485,15 @@ void printAboveHours(const AircraftList& fleet) {
 // Обновляет данные судна после проверки и возвращает true при изменении. Сохраняет историю ТО.
 bool editAircraft(AircraftList& fleet, AircraftNode& node) {
     printAircraft(node.info);
-    cout << "Введите регистрационный номер, тип, авиакомпанию и налёт.\n";
+    cout << "Введите регистрационный номер, тип, авиакомпанию и налёт.\n"
+         << "Для отмены редактирования введите :q в любом поле.\n";
 
     AircraftInfo data;
-    if (!readAircraft(cin, data, true)) return false;
+    bool cancelled = false;  // При :q оставляем исходные данные и историю без изменений.
+    if (!readAircraft(cin, data, true, &cancelled)) {
+        if (cancelled) cout << "Редактирование отменено.\n";
+        return false;
+    }
 
     AircraftNode* existing = findAircraft(fleet, data.registration);
     if (existing && existing != &node) {
@@ -639,18 +648,22 @@ bool loadFile(const string& path, AircraftList& loaded) {
     return file.eof() && !file.bad();
 }
 
-// Для каждого судна выводим отдельный раздел с историей обслуживания.
-void writeAircraft(ostream& file, const AircraftNode& node) {
+// Считает записи для отчёта и для предупреждения перед удалением.
+long long countOperations(const AircraftNode& node) {
     long long count = 0;
     for (const MaintenanceNode* op = node.firstOperation; op; op = op->next) {
         ++count;
     }
+    return count;
+}
 
+// Для каждого судна выводим отдельный раздел с историей обслуживания.
+void writeAircraft(ostream& file, const AircraftNode& node) {
     file << "\n" << REGISTRATION_LABEL << node.info.registration << '\n'
          << "  " << TYPE_LABEL << node.info.type << '\n'
          << "  " << AIRLINE_LABEL << node.info.airline << '\n'
          << "  " << HOURS_LABEL << node.info.hours << '\n'
-         << "  " << COUNT_LABEL << count << '\n';
+         << "  " << COUNT_LABEL << countOperations(node) << '\n';
 
     long long number = 1;
     for (const MaintenanceNode* op = node.firstOperation; op; op = op->next) {
@@ -937,13 +950,19 @@ int runProgram() {
             break;
 
         case 2: {
-            // Удалить выбранное судно вместе с его историей.
             AircraftNode* node = findAircraftFromKeyboard(fleet);
-            if (node) {
-                deleteAircraft(fleet, node);
-                changed = true;
-                cout << "Воздушное судно удалено.\n";
+            if (!node) break;
+
+            printAircraft(node->info);
+            cout << "Записей ТО в истории: " << countOperations(*node) << '\n';
+            if (!confirm("Удалить это судно и всю историю обслуживания (Y/N)? ")) {
+                cout << "Удаление отменено.\n";
+                break;
             }
+
+            deleteAircraft(fleet, node);
+            changed = true;
+            cout << "Воздушное судно удалено.\n";
             break;
         }
 
@@ -998,7 +1017,8 @@ int runProgram() {
 
     if (!finished && changed) {
         cout << "\nВвод завершён. Изменения не были сохранены.\n";
+        return EXIT_FAILURE;
     }
 
-    return 0;
+    return EXIT_SUCCESS;
 }

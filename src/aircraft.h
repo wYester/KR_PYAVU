@@ -45,7 +45,12 @@ struct AircraftNode {
     ~AircraftNode();
 };
 
+// Два префикса, 10000 сочетаний цифр и 36 последних символов.
+const int REGISTRATION_COUNT = 2 * 10000 * 36;
+
 struct AircraftList {
+    // Каждая ячейка указывает на судно в списке или равна nullptr.
+    AircraftNode** byNumber = new AircraftNode*[REGISTRATION_COUNT]();
     AircraftNode* head = nullptr;
     AircraftNode* tail = nullptr;
 
@@ -60,7 +65,7 @@ struct AircraftList {
 };
 
 // ---- операции со списками 
-// Добавляет судно в конец списка. При повторном номере возвращает nullptr.
+// Добавляет судно в конец списка. При неверном или повторном номере возвращает nullptr.
 AircraftNode* addAircraft(AircraftList& fleet, const AircraftInfo& data);
 
 // Отсоединяет узел и удаляет его вместе с историей обслуживания.

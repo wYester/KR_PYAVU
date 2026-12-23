@@ -20,16 +20,39 @@ const char CANCEL_COMMAND[] = ":q";
 //  Двусвязный список судов и односвязные списки операций
 
 
-// Ищет судно по номеру. Если совпадения нет, возвращает nullptr.
-AircraftNode* findAircraft(AircraftList& fleet, const string& registration) {
-    for (AircraftNode* node = fleet.head; node; node = node->next) {
-        if (node->info.registration == registration) return node;
+// Возвращает индекс от 0 до 719999 или -1 при неверном формате.
+int getIndex(const string& number) {
+    if (number.size() != 8 || number[0] != 'R' || number[2] != '-') return -1;
+    if (number[1] != 'A' && number[1] != 'F') return -1;
+
+    // Для RF отводится вторая половина массива.
+    int prefix = (number[1] == 'F') ? 1 : 0;
+    int digits = 0;
+    for (int i = 3; i <= 6; ++i) {
+        if (number[i] < '0' || number[i] > '9') return -1;
+        digits = digits * 10 + (number[i] - '0');
     }
-    return nullptr;
+
+    // Цифры занимают позиции 0–9, латинские буквы — 10–35.
+    char symbol = number[7];
+    int last;
+    if (symbol >= '0' && symbol <= '9') last = symbol - '0';
+    else if (symbol >= 'A' && symbol <= 'Z') last = 10 + (symbol - 'A');
+    else return -1;
+
+    return (prefix * 10000 + digits) * 36 + last;
+}
+
+// Поиск по номеру без обхода двусвязного списка.
+AircraftNode* findAircraft(AircraftList& fleet, const string& registration) {
+    int index = getIndex(registration);
+    if (index < 0) return nullptr;
+    return fleet.byNumber[index];
 }
 
 // Присоединить узел к концу списка судов.
 void linkLast(AircraftList& fleet, AircraftNode* node) {
+    fleet.byNumber[getIndex(node->info.registration)] = node;
     node->prev = fleet.tail;
     node->next = nullptr;
     if (fleet.tail) {
@@ -40,10 +63,10 @@ void linkLast(AircraftList& fleet, AircraftNode* node) {
     fleet.tail = node;
 }
 
-// Проверка номера действует и при ручном вводе, и при загрузке обоих форматов.
+// Общая проверка для ручного ввода и обоих форматов файла.
 AircraftNode* addAircraft(AircraftList& fleet, const AircraftInfo& data) {
-    if (data.registration == CANCEL_COMMAND) return nullptr;
-    if (findAircraft(fleet, data.registration)) return nullptr;
+    int index = getIndex(data.registration);
+    if (index < 0 || fleet.byNumber[index]) return nullptr;
     AircraftNode* node = new AircraftNode(data);
     linkLast(fleet, node);
     return node;
@@ -62,6 +85,7 @@ void addMaintenance(AircraftNode* aircraft, const MaintenanceInfo& data) {
 
 // Отсоединить узел. Он остаётся в памяти и может быть перенесён в другой список.
 void unlinkAircraft(AircraftList& fleet, AircraftNode* node) {
+    fleet.byNumber[getIndex(node->info.registration)] = nullptr;
     if (node->prev) {
         node->prev->next = node->next;
     } else {
@@ -92,6 +116,7 @@ AircraftNode::~AircraftNode() {
 // Деструктор списка по очереди удаляет все воздушные суда.
 AircraftList::~AircraftList() {
     while (head) deleteAircraft(*this, head);
+    delete[] byNumber;
 }
 
 // Перенести узлы вместе с историей. Повторные номера пропускаются.
@@ -120,6 +145,11 @@ void swapLists(AircraftList& fleet, AircraftList& loaded) {
     fleet.tail = loaded.tail;
     loaded.head = head;
     loaded.tail = tail;
+
+    // Индекс перемещается вместе с узлами при замене списка.
+    AircraftNode** index = fleet.byNumber;
+    fleet.byNumber = loaded.byNumber;
+    loaded.byNumber = index;
 }
 
 
@@ -327,8 +357,18 @@ bool readDate(istream& input, string& date, const char* prompt, bool* cancelled)
     return false;
 }
 
-const char REGISTRATION_PROMPT[] = "Регистрационный номер (текст, например RA-89001): ";
+const char REGISTRATION_PROMPT[] = "Регистрационный номер (RA- или RF-, 4 цифры и цифра или A-Z, например RA-0001G): ";
 const char FILE_PATH_PROMPT[] = "Путь к текстовому файлу (например aircraft.txt): ";
+
+// Для клавиатуры повторяем запрос, для файла прерываем загрузку при ошибке.
+bool readRegistration(istream& input, string& number, const char* prompt, bool* cancelled) {
+    while (readText(input, number, prompt, cancelled)) {
+        if (getIndex(number) >= 0) return true;
+        if (!prompt) return false;
+        cout << "Неверный формат номера. Примеры допустимых номеров — RA-73032 и RF-0001G.\n";
+    }
+    return false;
+}
 
 // При interactive = true возвращает подсказку для клавиатуры, иначе возвращает nullptr.
 const char* fieldPrompt(bool interactive, const char* text) {
@@ -339,7 +379,7 @@ const char* fieldPrompt(bool interactive, const char* text) {
 // Читает поля судна. interactive включает подсказки, cancelled сообщает об отмене через :q.
 bool readAircraft(istream& input, AircraftInfo& data, bool interactive, bool* cancelled) {
     const char* prompt = fieldPrompt(interactive, REGISTRATION_PROMPT);
-    if (!readText(input, data.registration, prompt, cancelled)) return false;
+    if (!readRegistration(input, data.registration, prompt, cancelled)) return false;
 
     prompt = fieldPrompt(interactive, "Тип воздушного судна (текст, например Boeing 737-800): ");
     if (!readText(input, data.type, prompt, cancelled)) return false;
@@ -441,7 +481,7 @@ bool confirm(const char* prompt) {
 // Запрашивает номер и ищет судно. Флаг cancelled отличает команду :q от отсутствия судна.
 AircraftNode* findAircraftFromKeyboard(AircraftList& fleet, bool* cancelled) {
     string registration;
-    if (!readText(cin, registration, REGISTRATION_PROMPT, cancelled)) return nullptr;
+    if (!readRegistration(cin, registration, REGISTRATION_PROMPT, cancelled)) return nullptr;
 
     AircraftNode* node = findAircraft(fleet, registration);
     if (!node) cout << "Воздушное судно не найдено.\n";
@@ -505,7 +545,11 @@ bool editAircraft(AircraftList& fleet, AircraftNode& node) {
         return false;
     }
 
+    // Обновляем обе ячейки только после успешной проверки всех полей.
+    int oldIndex = getIndex(node.info.registration);
     node.info = data;
+    fleet.byNumber[oldIndex] = nullptr;
+    fleet.byNumber[getIndex(node.info.registration)] = &node;
     cout << "Данные обновлены.\n";
     return true;
 }
@@ -545,25 +589,30 @@ bool readField(istream& file, const string& label, string& value) {
     return !value.empty();
 }
 
-// Читает раздел судна и проверяет налёт и количество операций.
-bool readReportAircraft(istream& file, AircraftInfo& data, long long& count) {
-    string hours, operations;
-    if (!readField(file, REGISTRATION_LABEL, data.registration)) return false;
-    if (!readField(file, TYPE_LABEL, data.type)) return false;
-    if (!readField(file, AIRLINE_LABEL, data.airline)) return false;
-    if (!readField(file, HOURS_LABEL, hours)) return false;
-    if (!readField(file, COUNT_LABEL, operations)) return false;
-    return parseNumber(hours, data.hours) && parseNumber(operations, count);
-}
+// Итоги по полностью прочитанным карточкам судов.
+struct ImportStats {
+    long long total = 0;
+    long long invalid = 0;
+    long long duplicates = 0;
+};
 
-// Проверяет порядковый номер операции, подписи полей и дату выполнения.
-bool readReportOperation(istream& file, MaintenanceInfo& data, long long number) {
-    string label = operationLabel(number);
-    if (!readField(file, label, data.name)) return false;
-    if (!readField(file, DATE_LABEL, data.date)) return false;
-    if (!isValidDate(data.date)) return false;
-    if (!readField(file, SERVICE_LABEL, data.type)) return false;
-    return readField(file, RESULT_LABEL, data.result);
+// Читаем поле до конца даже при ошибке значения. Потеря границы поля
+// в отчёте или неожиданный конец файла прерывают весь импорт.
+bool importField(istream& file, bool report, const string& label,
+                 string& value, bool& valid) {
+    do {
+        if (!getline(file, value)) return false;
+        trim(value);
+    } while (report && value.empty());
+
+    if (report) {
+        if (value == label.substr(0, label.size() - 1)) value.clear();
+        else if (value.find(label) == 0) value.erase(0, label.size());
+        else return false;
+        trim(value);
+    }
+    if (value.empty() || !validUtf8(value)) valid = false;
+    return true;
 }
 
 // report получает true для отчёта с подписями и false для исходного файла.
@@ -584,28 +633,40 @@ bool readHeader(istream& file, bool& report, long long& aircraftCount) {
     return true;
 }
 
-// Загружаем судно и его историю во временный список в выбранном формате.
-// При report = true проверяем также подписи полей и номера операций.
-bool loadAircraft(istream& file, AircraftList& loaded, bool report) {
-    AircraftInfo aircraft;
-    long long operationCount;
-    if (report) {
-        if (!readReportAircraft(file, aircraft, operationCount)) return false;
-    } else {
-        if (!readAircraft(file, aircraft) || !readNumber(file, operationCount)) return false;
+// При неверных данных дочитываем всю историю, чтобы найти следующее судно.
+bool loadAircraft(istream& file, AircraftList& loaded, bool report, ImportStats& stats) {
+    AircraftInfo data;
+    string hours, count;
+    bool valid = true;  // Все поля судна и его операций должны быть корректны.
+    if (!importField(file, report, REGISTRATION_LABEL, data.registration, valid) ||
+        !importField(file, report, TYPE_LABEL, data.type, valid) ||
+        !importField(file, report, AIRLINE_LABEL, data.airline, valid) ||
+        !importField(file, report, HOURS_LABEL, hours, valid) ||
+        !importField(file, report, COUNT_LABEL, count, valid)) return false;
+
+    // Без количества операций граница следующего блока неизвестна.
+    long long operations;
+    if (!parseNumber(count, operations)) return false;
+    if (getIndex(data.registration) < 0 || !parseNumber(hours, data.hours))
+        valid = false;
+
+    AircraftNode* node = valid ? addAircraft(loaded, data) : nullptr;
+    for (long long j = 0; j < operations; ++j) {
+        MaintenanceInfo op;
+        if (!importField(file, report, operationLabel(j + 1), op.name, valid) ||
+            !importField(file, report, DATE_LABEL, op.date, valid) ||
+            !importField(file, report, SERVICE_LABEL, op.type, valid) ||
+            !importField(file, report, RESULT_LABEL, op.result, valid)) return false;
+        if (!isValidDate(op.date)) valid = false;
+        if (valid && node) addMaintenance(node, op);
     }
 
-    AircraftNode* node = addAircraft(loaded, aircraft);
-    if (!node) return false;
-
-    for (long long j = 0; j < operationCount; ++j) {
-        MaintenanceInfo operation;
-        if (report) {
-            if (!readReportOperation(file, operation, j + 1)) return false;
-        } else if (!readOperation(file, operation)) {
-            return false;
-        }
-        addMaintenance(node, operation);
+    ++stats.total;
+    if (!valid) {
+        if (node) deleteAircraft(loaded, node);
+        ++stats.invalid;
+    } else if (!node) {
+        ++stats.duplicates;
     }
     return true;
 }
@@ -629,14 +690,15 @@ const string& nativePath(const string& path) {
 #endif
 
 // Читаем оба формата. При ошибке вызывающая функция отбросит временный список.
-bool loadFile(const string& path, AircraftList& loaded) {
+bool loadFile(const string& path, AircraftList& loaded, ImportStats& stats) {
     ifstream file(nativePath(path).c_str(), ios::binary);
     bool report = false;  // true для отчёта, false для исходного формата AIRCRAFT_V1.
     long long aircraftCount;
     if (!readHeader(file, report, aircraftCount)) return false;
 
+
     for (long long i = 0; i < aircraftCount; ++i) {
-        if (!loadAircraft(file, loaded, report)) return false;
+        if (!loadAircraft(file, loaded, report, stats)) return false;
     }
 
     // За последней записью разрешены только пустые строки.
@@ -727,7 +789,7 @@ void loadFromKeyboard(AircraftList& fleet, bool& changed) {
         if (choice <= 0) return;
         append = choice == 1;
         if (choice == 2 && !confirm(
-                "Текущий список будет заменён после успешной загрузки. Продолжить (Y/N)? ")) {
+                "Список будет заменён только корректными записями из файла. Продолжить (Y/N)? ")) {
             return;
         }
     }
@@ -736,25 +798,32 @@ void loadFromKeyboard(AircraftList& fleet, bool& changed) {
     if (!readText(cin, path, FILE_PATH_PROMPT)) return;
 
     AircraftList loaded;
-    if (!loadFile(path, loaded)) {
-        cout << "Не удалось прочитать файл или нарушен формат данных.\n";
+    ImportStats stats;
+    if (!loadFile(path, loaded, stats)) {
+        cout << "Не удалось прочитать файл или нарушен формат данных. Загрузка отменена.\n"
+             << "Полностью прочитано судов: " << stats.total
+             << ". Принято: 0. Список не изменён.\n";
         return;
     }
 
-    if (!append) {
+    long long added = 0;
+    if (!loaded.head) {
+        cout << "В файле нет подходящих судов. Список не изменён.\n";
+    } else if (append) {
+        long long skipped;
+        added = appendAircraft(fleet, loaded, skipped);
+        stats.duplicates += skipped;
+    } else {
         swapLists(fleet, loaded);
-        // После загрузки выходной отчёт ещё не сохранён
-        changed = true;
+        added = stats.total - stats.invalid - stats.duplicates;
         cout << "Данные загружены.\n";
-        return;
     }
-
-    long long skipped;
-    long long added = appendAircraft(fleet, loaded, skipped);
     if (added > 0) changed = true;
-
-    cout << "Судов добавлено: " << added
-         << ". Пропущено из-за совпадения номера: " << skipped << ".\n";
+    cout << "Считано судов: " << stats.total << "\n"
+         << "Судов добавлено: " << added << "\n"
+         << "Не принято: " << stats.total - added << "\n"
+         << "Ошибки формата: " << stats.invalid << "\n"
+         << "Пропущено из-за совпадения номера: " << stats.duplicates << ".\n";
 }
 
 // Получить дату и время для имени файла.

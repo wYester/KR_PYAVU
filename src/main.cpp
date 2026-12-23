@@ -7,5 +7,5 @@ int main() {
         // В Windows настраиваем кодировку для корректного отображения русского текста
         system("chcp 1251 > nul");
     #endif
-    runProgram();
+    return runProgram();
 }
